@@ -126,6 +126,8 @@ async function pollTaskos() {
     const data = await taskosCall('GET', '/api/today?client=notch');
     taskos = { online: true, date: data.date, tasks: data.tasks || [] };
     sendTaskos();
+    // Re-assert our state so the server never shows a stale or foreign session.
+    if (Date.now() - lastNowSent > 5000) sendNow();
     const req = data.now?.request;
     if (req?.id) {
       const fresh = Date.now() / 1000 - req.at < 20;
@@ -463,7 +465,14 @@ ipcMain.handle('session-complete', (_e, info = {}) => {
   return { duplicate: false, tasks: store.tasks, stats: store.stats };
 });
 ipcMain.handle('taskos-get', () => taskos);
-ipcMain.on('taskos-state', (_e, now) => { taskosCall('POST', '/api/now', now).catch(() => {}); });
+let lastNow = null;
+let lastNowSent = 0;
+function sendNow() {
+  if (!lastNow) return;
+  lastNowSent = Date.now();
+  taskosCall('POST', '/api/now', lastNow).catch(() => {});
+}
+ipcMain.on('taskos-state', (_e, now) => { lastNow = now; sendNow(); });
 ipcMain.handle('taskos-done', async (_e, id) => {
   if (typeof id !== 'string' || !id) throw new Error('Task OS card id required.');
   await taskosCall('PATCH', `/api/tasks/${encodeURIComponent(id)}`, { status: 'done' });
