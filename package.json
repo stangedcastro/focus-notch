@@ -13,7 +13,8 @@
     "test:ui": "electron ./scripts/electron-regression.js",
     "test:overlay": "electron ./scripts/overlay-regression.js",
     "dist": "electron-builder --mac dmg zip",
-    "pack": "electron-builder --mac --publish never"
+    "pack": "electron-builder --mac dir --publish never",
+    "install:mac": "node ./scripts/install-mac.js"
   },
   "devDependencies": {
     "electron": "^31.7.7",

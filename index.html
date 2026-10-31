@@ -24,14 +24,14 @@
   :focus-visible { outline:2px solid var(--ink);outline-offset:2px;border-radius:4px; }
   .stage { width:100%;height:100%;display:flex;justify-content:center;align-items:flex-start; }
   .wrap { display:flex;align-items:flex-start; }
-  .shoulder { width:14px;height:14px;flex:none;background:var(--canvas);pointer-events:none; }
+  .shoulder { width:14px;height:14px;flex:none;background:var(--canvas);pointer-events:none;transition:width 420ms var(--ease-drawer),height 420ms var(--ease-drawer); }
   .shoulder.l { -webkit-mask-image:radial-gradient(circle 14px at 0 100%,transparent 0 14px,#000 14.4px);mask-image:radial-gradient(circle 14px at 0 100%,transparent 0 14px,#000 14.4px); }
   .shoulder.r { -webkit-mask-image:radial-gradient(circle 14px at 100% 100%,transparent 0 14px,#000 14.4px);mask-image:radial-gradient(circle 14px at 100% 100%,transparent 0 14px,#000 14.4px); }
   .wrap.timer-open .shoulder { width:28px;height:38px;background:var(--canvas); }
   .wrap.timer-open .shoulder.l { -webkit-mask-image:radial-gradient(ellipse 28px 38px at 0 100%,transparent 99%,#000 100%);mask-image:radial-gradient(ellipse 28px 38px at 0 100%,transparent 99%,#000 100%); }
   .wrap.timer-open .shoulder.r { -webkit-mask-image:radial-gradient(ellipse 28px 38px at 100% 100%,transparent 99%,#000 100%);mask-image:radial-gradient(ellipse 28px 38px at 100% 100%,transparent 99%,#000 100%); }
-  .island { --view-w:312px;--view-h:103px;--radius:22px;position:relative;flex:none;width:196px;height:32px;overflow:clip;background:var(--surface);border:.5px solid var(--line);border-top:0;border-radius:0 0 16px 16px;box-shadow:0 8px 24px rgba(0,0,0,.34); }
-  .island::before { content:"";position:absolute;z-index:0;left:0;right:0;top:0;height:28px;background:var(--canvas);pointer-events:none; }
+  .island { --view-w:312px;--view-h:103px;--radius:22px;position:relative;flex:none;width:196px;height:32px;overflow:clip;background:var(--surface);border:.5px solid var(--line);border-top:0;border-radius:0 0 16px 16px;box-shadow:0 8px 24px rgba(0,0,0,.34);transition:width 420ms var(--ease-drawer),height 420ms var(--ease-drawer),border-radius 420ms var(--ease-drawer),background 200ms ease-out,box-shadow 200ms ease-out,border-color 200ms ease-out; }
+  .island::before { content:"";position:absolute;z-index:0;left:0;right:0;top:0;height:28px;background:var(--canvas);pointer-events:none;transition:height 420ms var(--ease-drawer); }
   .island.expanded { width:var(--view-w);height:var(--view-h);border-radius:0 0 var(--radius) var(--radius);cursor:default; }
   .island.expanded.canopy-grab { cursor:grab; }
   .island.expanded button { cursor:pointer; }
@@ -65,8 +65,10 @@
   .top-name { padding:0;position:absolute;left:16px;top:34px;width:276px;height:18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;font-size:13px;font-weight:400;letter-spacing:0;line-height:18px; }
   .more { padding:0;position:absolute;left:4px;top:3px;width:32px;height:22px;color:var(--mid);display:grid;place-items:center; }
   .more svg { width:32px;height:22px;overflow:visible; }
-  .timer-add { position:absolute;left:287px;top:2px;width:25px;height:24px;display:grid;place-items:center;color:var(--mid); }
-  .timer-add svg { width:14px;height:14px; }
+  .timer-list,.timer-add { position:absolute;top:2px;width:25px;height:24px;display:grid;place-items:center;color:var(--mid); }
+  .timer-list { left:262px; }
+  .timer-add { left:287px; }
+  .timer-list svg,.timer-add svg { width:14px;height:14px; }
   .mode { position:absolute;top:7px;height:17px;padding:0;color:var(--mid);font-size:13px;font-weight:400;line-height:17px; }
   .mode[data-mode="focus"] { left:117px;width:auto; }
   .mode[data-mode="break"] { left:158px;width:auto; }
@@ -89,7 +91,7 @@
   .completed .clock-button { color:var(--done); }
   .primary-control { position:absolute;left:267px;top:57px;width:35px;height:35px;display:grid;place-items:center;border-radius:9px;background:var(--accent);color:var(--canvas);transition:transform 120ms ease-out,background 120ms ease-out; }
   .secondary-control { position:absolute;left:236px;top:60px;width:28px;height:28px;display:grid;place-items:center;color:var(--mid);transition:transform 120ms ease-out,color 120ms ease-out; }
-  .primary-control:active,.secondary-control:active,.row:active,.mode:active,.timer-add:active { transform:scale(.97);transition:transform 100ms ease-out; }
+  .primary-control:active,.secondary-control:active,.row:active,.mode:active,.timer-list:active,.timer-add:active { transform:scale(.97);transition:transform 100ms ease-out; }
   .instant-ui,.instant-ui::before,.instant-ui::after,.instant-ui *,.instant-ui *::before,.instant-ui *::after { transition:none!important;animation:none!important; }
   .window-dragging,.duration-dragging { user-select:none!important;-webkit-user-select:none!important; }
   .primary-control:disabled,.secondary-control:disabled { opacity:.4; }
@@ -113,12 +115,31 @@
   .row-meta { flex:none;color:var(--mid);font-size:11px;font-weight:400;letter-spacing:0; }
   .task-add { position:absolute;top:58px;right:18px;width:24px;height:24px;border:1px solid var(--line);border-radius:6px;background:var(--raised);font-size:17px;line-height:20px; }
   .task-list { position:absolute;left:10px;right:10px;top:84px;bottom:34px;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent; }
-  .task-row { height:32px;margin-bottom:5px;gap:8px; }
+  .task-item { margin-bottom:5px;border-radius:6px; }
+  .task-item.is-armed,.task-item:hover,.task-item:focus-within { background:var(--raised); }
+  .task-item .task-row { height:32px;margin:0;background:transparent; }
+  .task-item .task-row:hover,.task-item .task-row:focus-visible { background:transparent; }
+  .task-main { min-width:0;flex:1;display:flex;align-items:center;gap:10px;padding:0;border:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer; }
+  .task-main:disabled { cursor:default;opacity:.55; }
   .task-row .task-check { width:6px;height:6px;border:1px solid var(--mid);border-radius:50%;flex:none; }
-  .task-row[aria-current="true"] .task-check { background:var(--focus);border-color:var(--focus); }
-  .task-play { width:22px;height:22px;flex:none;display:grid;place-items:center;border-radius:6px;color:var(--ink);background:var(--raised);border:1px solid var(--line); }
-  .task-play svg { width:11px;height:11px; }
-  .task-play:hover { background:var(--ink);color:var(--canvas); }
+  .task-item.is-armed .task-check { background:var(--focus);border-color:var(--focus); }
+  .task-tools { display:flex;align-items:center;gap:1px;flex:none;opacity:0;pointer-events:none;transition:opacity 120ms ease-out; }
+  .task-item:hover .task-tools,.task-item:focus-within .task-tools,.task-item.is-editing .task-tools { opacity:1;pointer-events:auto; }
+  .task-tool { width:22px;height:22px;display:grid;place-items:center;border-radius:5px;color:var(--mid); }
+  .task-tool svg { width:12px;height:12px; }
+  .task-tool:hover,.task-tool:focus-visible { color:var(--ink);background:var(--surface); }
+  .task-tool:disabled { opacity:.28;pointer-events:none; }
+  .task-tool.danger:hover,.task-tool.danger:focus-visible { color:var(--ink); }
+  .task-item.is-editing .task-main,.task-item.is-editing .row-meta { display:none; }
+  .task-edit,.task-compose { display:none;padding:0 8px 8px;gap:6px; }
+  .task-item.is-editing .task-edit,.task-item.is-compose .task-compose { display:flex;flex-direction:column; }
+  .task-item.is-compose { background:var(--raised);margin-bottom:5px;border-radius:6px;padding-top:8px; }
+  .task-item.is-compose .task-row { display:none; }
+  .task-edit-input,.task-compose-input { width:100%;height:30px;padding:0 8px; }
+  .task-edit-bar,.task-compose-bar { display:flex;align-items:center;gap:6px; }
+  .task-edit-sizes,.task-compose-sizes { display:flex;align-items:center;gap:4px;margin-right:auto; }
+  .task-edit-sizes button,.task-compose-sizes button { width:24px;height:22px;border:1px solid var(--line);border-radius:5px;background:var(--surface);color:var(--mid);font-size:10px;font-weight:600; }
+  .task-edit-sizes button[aria-pressed="true"],.task-compose-sizes button[aria-pressed="true"] { background:var(--ink);color:var(--canvas);border-color:var(--ink); }
   .task-footer { position:absolute;left:18px;top:213px;color:var(--mid);font-size:11px;line-height:15px; }
   .empty-copy { position:absolute;left:18px;top:102px;right:18px;color:var(--mid); }
   .empty-copy strong { display:block;color:var(--ink);font-size:13px;font-weight:500; }
@@ -178,7 +199,8 @@
           <button class="more" id="openMenu" aria-label="Settings" title="Settings"><svg viewBox="0 0 32 22" aria-hidden="true"><circle cx="6.5" cy="11.5" r="1.9" fill="currentColor"/><circle cx="15" cy="11.5" r="1.9" fill="currentColor"/><circle cx="23.5" cy="11.5" r="1.9" fill="currentColor"/></svg></button>
           <button class="mode on" data-mode="focus">Focus</button>
           <button class="mode" data-mode="break">Break</button>
-          <button class="timer-add" id="timerAdd" data-create aria-label="Create task"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M7 2.5v9M2.5 7h9"/></svg></button>
+          <button class="timer-list" id="timerList" aria-label="Task list" title="Tasks"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4h9M2.5 7h9M2.5 10h9"/></svg></button>
+          <button class="timer-add" id="timerAdd" data-create aria-label="Create task" title="New task"><svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M7 2.5v9M2.5 7h9"/></svg></button>
           <div class="clock" id="clockSlot"><button class="clock-button" id="clockButton" aria-label="Edit duration">25:00</button></div>
           <button class="secondary-control" id="resetButton" title="Reset timer" aria-label="Reset timer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
           <button class="primary-control" id="playButton" title="Start timer" aria-label="Start timer"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg></button>

@@ -46,7 +46,7 @@ function normalizeSize(value, fallback = 'medium') {
 function loadStore() {
   const defaults = {
     focusMin: 30, breakMin: 5, focusSize: 'medium', breakSize: 'short',
-    presets: normalizePresets(DEFAULT_PRESETS), launchAtLogin: false,
+    presets: normalizePresets(DEFAULT_PRESETS), launchAtLogin: true,
     stats: { sessions: 0, minutes: 0, day: '', daySessions: 0 }, onboarded: false,
     tasks: [], armedTaskId: null, trayIcon: true, sound: true, vignette: true,
     shortcut: 'Alt+Space', completedSessionIds: [],
@@ -249,9 +249,14 @@ function setTrayEnabled(enabled) {
 }
 
 function setLaunchAtLogin(enabled) {
-  app.setLoginItemSettings({ openAtLogin: enabled });
+  // Dev `npm start` registers Electron.app — never do that. Only the installed .app.
+  if (!app.isPackaged) {
+    if (enabled) throw new Error('Install Focus Notch.app first (npm run install:mac), then enable Launch at login.');
+    return false;
+  }
+  app.setLoginItemSettings({ openAtLogin: !!enabled, openAsHidden: true });
   const actual = app.getLoginItemSettings()?.openAtLogin;
-  if (typeof actual !== 'boolean' || actual !== enabled) {
+  if (typeof actual !== 'boolean' || actual !== !!enabled) {
     throw new Error(`Launch at login was not accepted by the OS (requested ${enabled}, received ${String(actual)}).`);
   }
   return actual;
@@ -480,17 +485,32 @@ ipcMain.on('drag-move', () => {
 ipcMain.on('drag-end', () => { dragGrab = null; });
 ipcMain.on('quit-app', quitApp);
 
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => { if (typeof showNotch === 'function') showNotch(); });
+}
+
 app.whenReady().then(() => {
-  createTray();
+  store.trayIcon = true;
+  createTray(true);
   createOverlay();
   createNotch();
   buildAppMenu();
   win.once('ready-to-show', () => { overlay.moveTop(); win.moveTop(); });
-  try { setLaunchAtLogin(!!store.launchAtLogin); } catch (error) { console.error(error); }
+  if (app.isPackaged) {
+    store.launchAtLogin = true;
+    try {
+      setLaunchAtLogin(true);
+      saveStore(store);
+    } catch (error) { console.error(error); }
+  }
   try { registerShortcut(store.shortcut); } catch (error) { console.error(error); }
   if (!store.onboarded) {
     store.onboarded = true; saveStore(store);
     win.once('ready-to-show', () => setTimeout(showNotch, 600));
+  } else if (app.isPackaged && app.getLoginItemSettings()?.wasOpenedAsHidden) {
+    win.hide();
   }
   const fitWindows = () => { dragGrab = null; fitOverlay(); pinNotchToTop(); };
   screen.on('display-metrics-changed', fitWindows);
@@ -499,5 +519,7 @@ app.whenReady().then(() => {
   app.on('activate', showNotch);
 });
 
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});
 app.on('will-quit', () => { try { globalShortcut.unregisterAll(); } catch {} });

@@ -3,6 +3,11 @@ const ICON = {
   pause: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5h3.2v14H7zM13.8 5H17v14h-3.2z"/></svg>',
   reset: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>',
   done: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12.5l5.2 5.2L20 7"/></svg>',
+  up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 14l6-6 6 6"/></svg>',
+  down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 10l6 6 6-6"/></svg>',
+  edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>',
+  close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
 };
 const MINUTE = 60;
 const SIZE_KEYS = ['short', 'medium', 'long'];
@@ -50,7 +55,8 @@ let state = {
   screen: 'timer', expanded: true, mode: 'focus', remaining: 1800, running: false,
   deadline: 0, sessionId: null, sessionTaskId: null, sessionDurationMinutes: 30, startedAt: 0,
   completion: null, completionSaved: true, completionBusy: false,
-  durationEditing: false, durationDraft: '', createSize: 'medium', createDraft: '',
+  durationEditing: false, durationDraft: '', createSize: 'medium', createDraft: '', creating: false,
+  editingTaskId: null, editDraft: '', editSize: 'medium',
   shortcutCapture: false, shortcutCandidate: '', shortcutPrevious: '',
 };
 let settingsQueue = Promise.resolve();
@@ -123,7 +129,6 @@ function setScreen(screen) {
   island.style.setProperty('--view-h', screen === 'timer' ? '103px' : screen === 'settings' ? '280px' : '250px');
   render();
   if (screen === 'shortcut') startShortcutCapture();
-  else if (screen === 'create') $('#newTaskTitle').focus({ preventScroll: true });
 }
 
 function cancelFocusInitiation() { window.notch.initiateFocus?.(null); }
@@ -179,13 +184,8 @@ function startTimer() {
   }
   state.running = true;
   state.deadline = Date.now() + state.remaining * 1000;
-  state.expanded = false;
   state.screen = 'timer';
-  island.classList.remove('expanded');
-  Object.entries(views).forEach(([name, element]) => element.classList.toggle('active', name === 'timer'));
-  island.style.setProperty('--view-w', '312px');
-  island.style.setProperty('--view-h', '103px');
-  render();
+  setExpanded(false);
   if (createsSession && state.mode === 'focus') window.notch.initiateFocus?.(state.sessionId);
 }
 
@@ -405,42 +405,262 @@ async function playTask(id) {
   } finally { taskWriteBusy = false; render(); }
 }
 
+function iconButton(action, svg, label, extraClass = '') {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = `task-tool${extraClass ? ` ${extraClass}` : ''}`;
+  button.dataset.taskAction = action;
+  button.setAttribute('aria-label', label);
+  button.title = label;
+  button.innerHTML = svg;
+  return button;
+}
+
+async function reorderTask(id, direction) {
+  if (taskWriteBusy || state.running || state.completionBusy) return;
+  const active = activeTasks();
+  const index = active.findIndex((task) => task.id === id);
+  const swap = index + direction;
+  if (index < 0 || swap < 0 || swap >= active.length) return;
+  const from = tasks.findIndex((task) => task.id === active[index].id);
+  const to = tasks.findIndex((task) => task.id === active[swap].id);
+  if (from < 0 || to < 0) return;
+  const next = tasks.slice();
+  [next[from], next[to]] = [next[to], next[from]];
+  taskWriteBusy = true;
+  renderTaskList();
+  try {
+    const result = await persistTasks(next, armedTaskId);
+    if (result?.tasks) mergeTasks(result.tasks);
+    else tasks = next;
+    showNotice('');
+  } catch (error) {
+    showNotice(error?.message || 'Could not reorder task', true);
+  } finally { taskWriteBusy = false; render(); }
+}
+
+async function deleteTask(id) {
+  if (taskWriteBusy || state.running || state.completionBusy) return;
+  const next = tasks.map((task) => (task.id === id ? { ...task, archived: true } : task));
+  const nextArmed = armedTaskId === id ? null : armedTaskId;
+  if (state.editingTaskId === id) {
+    state.editingTaskId = null;
+    state.editDraft = '';
+    state.editSize = 'medium';
+  }
+  taskWriteBusy = true;
+  renderTaskList();
+  try {
+    const result = await persistTasks(next, nextArmed);
+    if (result?.tasks) mergeTasks(result.tasks);
+    else tasks = next;
+    if (result && 'armedTaskId' in result) armedTaskId = result.armedTaskId;
+    else armedTaskId = nextArmed;
+    showNotice('');
+  } catch (error) {
+    showNotice(error?.message || 'Could not delete task', true);
+  } finally { taskWriteBusy = false; render(); }
+}
+
+function beginEditTask(id) {
+  if (state.running || state.completionBusy || taskWriteBusy) return;
+  const task = tasks.find((item) => item.id === id && !item.archived);
+  if (!task) return;
+  state.editingTaskId = id;
+  state.editDraft = task.title;
+  state.editSize = normalizeSize(task.size, 'medium');
+  render();
+  requestAnimationFrame(() => {
+    const input = $(`#task-edit-${id}`);
+    if (!input) return;
+    input.focus({ preventScroll: true });
+    input.select();
+  });
+}
+
+function cancelEditTask() {
+  state.editingTaskId = null;
+  state.editDraft = '';
+  state.editSize = 'medium';
+  render();
+}
+
+async function saveEditTask() {
+  if (!state.editingTaskId || taskWriteBusy || state.running || state.completionBusy) return;
+  const id = state.editingTaskId;
+  const title = state.editDraft.trim();
+  if (!title || title.length > 120) {
+    showNotice('Name needs 1–120 characters', true);
+    $(`#task-edit-${id}`)?.focus({ preventScroll: true });
+    return;
+  }
+  const size = normalizeSize(state.editSize, 'medium');
+  const next = tasks.map((task) => (task.id === id ? { ...task, title, size } : task));
+  taskWriteBusy = true;
+  try {
+    const result = await persistTasks(next, armedTaskId);
+    if (result?.tasks) mergeTasks(result.tasks);
+    else tasks = next;
+    state.editingTaskId = null;
+    state.editDraft = '';
+    state.editSize = 'medium';
+    showNotice('');
+  } catch (error) {
+    showNotice(error?.message || 'Could not save task', true);
+  } finally { taskWriteBusy = false; render(); }
+}
+
+function renderComposeRow(list) {
+  if (!state.creating) return;
+  const item = document.createElement('div');
+  item.className = 'task-item is-compose';
+  const panel = document.createElement('div');
+  panel.className = 'task-compose';
+  const input = document.createElement('input');
+  input.className = 'field task-compose-input';
+  input.id = 'task-compose-input';
+  input.maxLength = 120;
+  input.value = state.createDraft;
+  input.setAttribute('aria-label', 'Task name');
+  input.placeholder = '';
+  input.addEventListener('input', (event) => { state.createDraft = event.target.value; });
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') { event.preventDefault(); submitTask(); }
+    if (event.key === 'Escape') { event.preventDefault(); cancelCreate(); }
+  });
+  const bar = document.createElement('div');
+  bar.className = 'task-compose-bar';
+  const sizes = document.createElement('div');
+  sizes.className = 'task-compose-sizes';
+  SIZE_KEYS.forEach((key) => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.textContent = sizeLabel(key);
+    chip.setAttribute('aria-label', key);
+    chip.setAttribute('aria-pressed', String(state.createSize === key));
+    chip.addEventListener('click', () => {
+      state.createSize = key;
+      renderTaskList();
+      $('#task-compose-input')?.focus({ preventScroll: true });
+    });
+    sizes.append(chip);
+  });
+  const save = iconButton('save', ICON.done, 'Save');
+  const cancel = iconButton('cancel', ICON.close, 'Cancel');
+  save.disabled = !state.createDraft.trim() || taskWriteBusy;
+  cancel.disabled = taskWriteBusy;
+  save.addEventListener('click', () => submitTask());
+  cancel.addEventListener('click', () => cancelCreate());
+  bar.append(sizes, save, cancel);
+  panel.append(input, bar);
+  item.append(panel);
+  list.prepend(item);
+}
+
 function renderTaskList() {
   const list = $('#taskList');
   const active = activeTasks();
   list.replaceChildren();
-  for (const task of active) {
+  renderComposeRow(list);
+  active.forEach((task, index) => {
     const size = normalizeSize(task.size, 'medium');
+    const minutes = settings.presets?.focus?.[size] ?? DEFAULT_PRESETS.focus[size];
+    const editing = state.editingTaskId === task.id;
+    const item = document.createElement('div');
+    item.className = 'task-item';
+    item.classList.toggle('is-armed', task.id === armedTaskId);
+    item.classList.toggle('is-editing', editing);
+    item.dataset.taskId = task.id;
+
     const row = document.createElement('div');
     row.className = 'row task-row';
-    row.setAttribute('aria-current', String(task.id === armedTaskId));
-    const select = document.createElement('button');
-    select.className = 'row-title';
-    select.style.cssText = 'display:flex;align-items:center;gap:10px;min-width:0;flex:1;text-align:left;background:none;border:0;color:inherit;font:inherit;padding:0;cursor:pointer';
-    select.disabled = state.running || taskWriteBusy;
-    select.setAttribute('aria-label', `${task.title}, ${sizeLabel(size)} focus`);
+
+    const main = document.createElement('button');
+    main.type = 'button';
+    main.className = 'task-main';
+    main.disabled = state.running || taskWriteBusy || editing;
+    main.setAttribute('aria-label', `${task.title}, ${minutes}m`);
     const check = document.createElement('span'); check.className = 'task-check';
     const title = document.createElement('span'); title.className = 'row-title'; title.textContent = task.title;
     title.title = task.title;
-    select.append(check, title);
-    select.addEventListener('click', () => chooseTask(task.id));
-    const meta = document.createElement('small'); meta.className = 'row-meta'; meta.textContent = sizeLabel(size);
-    const play = document.createElement('button');
-    play.className = 'task-play';
-    play.innerHTML = ICON.play;
-    play.disabled = state.running || taskWriteBusy;
-    play.title = `Arm ${size} focus`;
-    play.setAttribute('aria-label', `Play ${task.title}`);
+    main.append(check, title);
+    main.addEventListener('click', () => playTask(task.id));
+
+    const meta = document.createElement('small');
+    meta.className = 'row-meta';
+    meta.textContent = `${minutes}m`;
+
+    const tools = document.createElement('div');
+    tools.className = 'task-tools';
+    const up = iconButton('up', ICON.up, 'Move up');
+    const down = iconButton('down', ICON.down, 'Move down');
+    const edit = iconButton('edit', ICON.edit, 'Edit');
+    const trash = iconButton('trash', ICON.trash, 'Delete', 'danger');
+    const play = iconButton('play', ICON.play, 'Play');
+    up.disabled = index === 0 || state.running || taskWriteBusy || editing;
+    down.disabled = index === active.length - 1 || state.running || taskWriteBusy || editing;
+    edit.disabled = state.running || taskWriteBusy;
+    trash.disabled = state.running || taskWriteBusy || editing;
+    play.disabled = state.running || taskWriteBusy || editing;
+    up.addEventListener('click', (event) => { event.stopPropagation(); reorderTask(task.id, -1); });
+    down.addEventListener('click', (event) => { event.stopPropagation(); reorderTask(task.id, 1); });
+    edit.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (editing) cancelEditTask();
+      else beginEditTask(task.id);
+    });
+    trash.addEventListener('click', (event) => { event.stopPropagation(); deleteTask(task.id); });
     play.addEventListener('click', (event) => { event.stopPropagation(); playTask(task.id); });
-    row.append(select, meta, play);
-    list.append(row);
-  }
-  const empty = active.length === 0;
+    tools.append(up, down, edit, trash, play);
+
+    row.append(main, meta, tools);
+    item.append(row);
+
+    if (editing) {
+      const panel = document.createElement('div');
+      panel.className = 'task-edit';
+      const input = document.createElement('input');
+      input.className = 'field task-edit-input';
+      input.id = `task-edit-${task.id}`;
+      input.maxLength = 120;
+      input.value = state.editDraft;
+      input.setAttribute('aria-label', 'Task name');
+      input.addEventListener('input', (event) => { state.editDraft = event.target.value; });
+      input.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') { event.preventDefault(); saveEditTask(); }
+        if (event.key === 'Escape') { event.preventDefault(); cancelEditTask(); }
+      });
+      const bar = document.createElement('div');
+      bar.className = 'task-edit-bar';
+      const sizes = document.createElement('div');
+      sizes.className = 'task-edit-sizes';
+      SIZE_KEYS.forEach((key) => {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.textContent = sizeLabel(key);
+        chip.setAttribute('aria-label', key);
+        chip.setAttribute('aria-pressed', String(state.editSize === key));
+        chip.addEventListener('click', () => { state.editSize = key; renderTaskList(); $(`#task-edit-${task.id}`)?.focus({ preventScroll: true }); });
+        sizes.append(chip);
+      });
+      const save = iconButton('save', ICON.done, 'Save');
+      const cancel = iconButton('cancel', ICON.close, 'Cancel');
+      save.addEventListener('click', () => saveEditTask());
+      cancel.addEventListener('click', () => cancelEditTask());
+      bar.append(sizes, save, cancel);
+      panel.append(input, bar);
+      item.append(panel);
+    }
+
+    list.append(item);
+  });
+  const empty = active.length === 0 && !state.creating;
   $('#emptyTasks').hidden = !empty;
   $('#emptyAdd').hidden = !empty;
-  $('#taskFooter').hidden = empty;
+  $('#taskFooter').hidden = active.length === 0;
   $('#taskFooter').textContent = `${active.length} active ${active.length === 1 ? 'task' : 'tasks'}`;
-  $('#taskAdd').hidden = empty;
+  $('#taskAdd').hidden = false;
+  $('#taskAdd').disabled = state.creating || state.running || taskWriteBusy;
 }
 
 function setDurationInput(value) {
@@ -562,7 +782,8 @@ function renderTimer() {
   timerTask.textContent = modeCue();
   timerTask.title = modeCue();
   timerTask.setAttribute('aria-label', state.mode === 'focus' ? `Choose task, ${modeCue()}` : 'Break');
-  timerTask.disabled = state.running || state.completionBusy || !!state.completion;
+  // After complete: allow task pick / reset. Block only while save in flight or running.
+  timerTask.disabled = state.running || state.completionBusy;
   timerTask.style.color = state.completion ? 'var(--ink)' : state.mode === 'break' ? 'var(--break)' : selected ? 'var(--task-focus)' : 'var(--mid)';
   const activeMode = state.completion === 'focus' ? 'focus' : state.completion === 'break' ? 'break' : state.mode;
   document.querySelectorAll('.mode').forEach((button) => {
@@ -573,7 +794,6 @@ function renderTimer() {
   });
   renderClock();
   const complete = !!state.completion;
-  const canFinish = state.running && !state.completionBusy;
   const primary = $('#playButton');
   primary.innerHTML = complete ? state.completionSaved ? ICON.play : ICON.done : state.running ? ICON.pause : ICON.play;
   primary.disabled = state.completionBusy;
@@ -582,9 +802,9 @@ function renderTimer() {
   primary.style.background = state.completion ? 'var(--done)' : 'var(--accent)';
   primary.onclick = complete ? state.completionSaved ? continueFromCompletion : retryCompletion : toggleTimer;
   const secondary = $('#resetButton');
-  secondary.hidden = complete;
-  secondary.disabled = state.completionBusy || complete;
-  secondary.title = state.running ? 'Finish session now' : 'Reset timer';
+  secondary.hidden = false;
+  secondary.disabled = state.completionBusy;
+  secondary.title = state.running ? 'Finish early' : complete ? 'Reset' : 'Reset timer';
   secondary.setAttribute('aria-label', secondary.title);
   secondary.innerHTML = state.running ? ICON.done : ICON.reset;
   secondary.onclick = state.running ? () => finishTimer(false) : resetTimer;
@@ -594,15 +814,18 @@ function renderTimer() {
   if (complete) {
     const task = tasks.find((item) => item.id === state.sessionTaskId);
     timerNote.textContent = state.completion === 'focus' && task ? `${taskSummary(task)} sessions completed` : state.completion === 'focus' ? 'Focus complete' : 'Break complete';
+  } else if (state.running) {
+    timerNote.textContent = 'FINISH EARLY';
   } else {
     const size = normalizeSize(settings[activeSizeKey()], state.mode === 'focus' ? 'medium' : 'short');
     timerNote.textContent = paused ? 'PAUSED' : showAdjustHint ? `${size.toUpperCase()} · scroll to switch` : '';
   }
   timerNote.classList.toggle('completion-note', complete);
-  timerNote.classList.toggle('adjust-hint', showAdjustHint);
+  timerNote.classList.toggle('adjust-hint', showAdjustHint && !state.running);
   timerNote.style.color = '';
-  timerNote.hidden = !complete && (state.running || (!paused && !showAdjustHint));
+  timerNote.hidden = !complete && !state.running && !paused && !showAdjustHint;
   $('#openMenu').disabled = state.completionBusy;
+  $('#timerList').disabled = state.completionBusy || state.running;
   $('#timerAdd').disabled = state.completionBusy;
 }
 
@@ -642,17 +865,9 @@ function render() {
     element.setAttribute('aria-hidden', String(inactive));
     element.inert = inactive;
   });
-  $('#viewTasks').classList.toggle('empty', activeTasks().length === 0);
+  $('#viewTasks').classList.toggle('empty', activeTasks().length === 0 && !state.creating);
   $('#shortcutField').textContent = formatShortcut(state.shortcutCapture ? state.shortcutCandidate || state.shortcutPrevious : settings.shortcut);
   $('#shortcutField').setAttribute('aria-label', `Shortcut chord ${$('#shortcutField').textContent}`);
-  if ($('#newTaskTitle').value !== state.createDraft) $('#newTaskTitle').value = state.createDraft;
-  document.querySelectorAll('[data-create-size]').forEach((button) => {
-    button.setAttribute('aria-pressed', String(button.dataset.createSize === state.createSize));
-  });
-  const createLines = state.createDraft.split('\n').map((line) => line.trim()).filter(Boolean);
-  $('#addTask').disabled = !createLines.length || createLines.some((line) => line.length > 120) || taskWriteBusy;
-  $('#taskAdd').hidden = activeTasks().length === 0;
-  $('#emptyAdd').hidden = activeTasks().length !== 0;
   renderTaskList();
   renderSettings();
   renderTimer();
@@ -690,38 +905,58 @@ function updateMousePassthrough(event) {
   }
 }
 
-function setCreateSize(size) {
-  state.createSize = normalizeSize(size, 'medium');
+function beginCreate() {
+  if (state.completionBusy || state.running) return;
+  state.creating = true;
+  state.createDraft = '';
+  state.createSize = 'medium';
+  state.editingTaskId = null;
+  setScreen('tasks');
+  requestAnimationFrame(() => {
+    const input = $('#task-compose-input');
+    if (!input) return;
+    input.focus({ preventScroll: true });
+  });
+}
+
+function cancelCreate() {
+  state.creating = false;
+  state.createDraft = '';
+  state.createSize = 'medium';
   render();
 }
+
 async function submitTask() {
-  if (taskWriteBusy || state.completionBusy) return;
-  const titles = state.createDraft.split('\n').map((line) => line.trim()).filter(Boolean);
-  if (!titles.length || titles.some((title) => title.length > 120)) return;
+  if (taskWriteBusy || state.completionBusy || !state.creating) return;
+  const title = state.createDraft.trim();
+  if (!title || title.length > 120) {
+    showNotice('Name needs 1–120 characters', true);
+    $('#task-compose-input')?.focus({ preventScroll: true });
+    return;
+  }
   const size = normalizeSize(state.createSize, 'medium');
-  const created = titles.map((title) => ({
-    id: crypto.randomUUID(), title, estimate: 1, done: 0, archived: false, size,
-  }));
+  const task = { id: crypto.randomUUID(), title, estimate: 1, done: 0, archived: false, size };
   taskWriteBusy = true;
-  $('#addTask').disabled = true;
   try {
-    const shouldSelect = !state.running && (!state.completion || state.completionSaved);
-    const armId = shouldSelect ? created[0].id : armedTaskId;
-    const result = await persistTasks([...tasks, ...created], armId);
+    const shouldArm = !state.running && (!state.completion || state.completionSaved);
+    const result = await persistTasks([...tasks, task], shouldArm ? task.id : armedTaskId);
     if (result?.tasks) mergeTasks(result.tasks);
     if (result && 'armedTaskId' in result) armedTaskId = result.armedTaskId;
+    state.creating = false;
     state.createDraft = '';
     state.createSize = 'medium';
-    if (shouldSelect) {
+    if (shouldArm) {
       const patch = applySize(size, 'focus');
       Object.assign(pendingSettings, patch);
       await enqueueSetting(patch, patch);
       cancelFocusInitiation();
       state.mode = 'focus';
+      state.completion = null;
+      state.completionSaved = true;
       rearmAfterEdit();
     }
-    setScreen(shouldSelect ? 'timer' : 'tasks');
-    showNotice(created.length > 1 ? `Added ${created.length} tasks` : '');
+    setScreen('tasks');
+    showNotice('');
   } catch (error) {
     showNotice(error?.message || 'Could not save task · your draft is still here', true);
   } finally { taskWriteBusy = false; render(); }
@@ -916,32 +1151,21 @@ island.addEventListener('click', (event) => {
 });
 
 $('#openMenu').addEventListener('click', () => setScreen('settings'));
-timerTask.addEventListener('click', () => { if (!state.running && !state.completion) setScreen('tasks'); });
+$('#timerList').addEventListener('click', () => {
+  if (state.completionBusy || state.running) return;
+  setScreen('tasks');
+});
+timerTask.addEventListener('click', () => {
+  if (state.running || state.completionBusy) return;
+  setScreen('tasks');
+});
 document.querySelectorAll('[data-screen]').forEach((button) => button.addEventListener('click', () => setScreen(button.dataset.screen)));
 document.querySelectorAll('[data-back]').forEach((button) => button.addEventListener('click', () => { if (button.dataset.back === 'settings' && state.screen === 'shortcut') stopShortcutCapture(true); setScreen(button.dataset.back); }));
 document.querySelectorAll('.mode').forEach((button) => button.addEventListener('click', () => setMode(button.dataset.mode)));
 document.querySelectorAll('[data-create]').forEach((button) => button.addEventListener('click', () => {
   if (state.completionBusy) return;
-  state.createDraft = '';
-  state.createSize = 'medium';
-  setScreen('create');
+  beginCreate();
 }));
-document.querySelectorAll('[data-create-size]').forEach((button) => {
-  button.addEventListener('click', () => setCreateSize(button.dataset.createSize));
-});
-$('#newTaskTitle').addEventListener('input', (event) => {
-  state.createDraft = event.target.value;
-  const lines = state.createDraft.split('\n').map((line) => line.trim()).filter(Boolean);
-  $('#addTask').disabled = !lines.length || lines.some((line) => line.length > 120) || taskWriteBusy;
-});
-$('#newTaskTitle').addEventListener('keydown', (event) => {
-  if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !$('#addTask').disabled) {
-    event.preventDefault();
-    submitTask();
-  }
-});
-$('#cancelCreate').addEventListener('click', () => { state.createDraft = ''; state.createSize = 'medium'; setScreen('timer'); });
-$('#addTask').addEventListener('click', submitTask);
 document.querySelectorAll('[data-preset-step]').forEach((button) => button.addEventListener('click', () => {
   const [mode, size] = String(button.dataset.presetStep || '').split('.');
   if (!['focus', 'break'].includes(mode) || !SIZE_KEYS.includes(size)) return;
@@ -988,7 +1212,8 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     if (durationDrag) { event.preventDefault(); finishDurationDrag(false, event); return; }
     if (windowDrag) { event.preventDefault(); finishWindowDrag(false, event); return; }
-    if (state.screen === 'create') { event.preventDefault(); state.createDraft = ''; state.createSize = 'medium'; setScreen('timer'); return; }
+    if (state.editingTaskId) { event.preventDefault(); cancelEditTask(); return; }
+    if (state.creating) { event.preventDefault(); cancelCreate(); return; }
     if (state.screen === 'shortcut') { event.preventDefault(); stopShortcutCapture(true); setScreen('settings'); return; }
     if (state.screen !== 'timer') { event.preventDefault(); setScreen('timer'); return; }
     if (state.expanded) { event.preventDefault(); setExpanded(false); }
@@ -996,6 +1221,10 @@ document.addEventListener('keydown', (event) => {
   }
   if (event.code === 'Space' && state.screen === 'timer' && !activeControlEditable() && !event.target.closest('button,input,textarea,select,[contenteditable="true"]')) {
     event.preventDefault(); toggleTimer();
+  }
+  if ((event.key === 'Enter' || event.key === 'f') && state.running && state.screen === 'timer' && !activeControlEditable() && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    event.preventDefault();
+    finishTimer(false);
   }
 });
 window.addEventListener('mousemove', updateMousePassthrough);
