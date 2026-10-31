@@ -49,7 +49,7 @@ function loadStore() {
     presets: normalizePresets(DEFAULT_PRESETS), launchAtLogin: true,
     stats: { sessions: 0, minutes: 0, day: '', daySessions: 0 }, onboarded: false,
     tasks: [], armedTaskId: null, trayIcon: true, sound: true, vignette: true,
-    shortcut: 'Alt+Space', completedSessionIds: [],
+    shortcut: 'Alt+Space', completedSessionIds: [], outbox: [],
   };
   try {
     const saved = JSON.parse(fs.readFileSync(storePath(), 'utf8'));
@@ -64,6 +64,7 @@ function loadStore() {
       stats: { ...defaults.stats, ...(saved.stats || {}) },
       tasks: Array.isArray(saved.tasks) ? saved.tasks : defaults.tasks,
       completedSessionIds: Array.isArray(saved.completedSessionIds) ? saved.completedSessionIds : defaults.completedSessionIds,
+      outbox: Array.isArray(saved.outbox) ? saved.outbox : [],
     };
   } catch {
     return defaults;
@@ -84,6 +85,64 @@ function saveStore(s) {
 let store = loadStore();
 function todayKey() { return new Date().toISOString().slice(0, 10); }
 if (store.stats.day !== todayKey()) { store.stats.day = todayKey(); store.stats.daySessions = 0; saveStore(store); }
+
+/* ---------- Task OS link: today's cards in, live state + focus sessions out ---------- */
+const TASKOS = process.env.TASKOS_URL || 'http://127.0.0.1:8770';
+const TASKOS_POLL_MS = 1500;
+let taskos = { online: false, tasks: [] };
+let handledRequest = null;
+let polling = false;
+
+async function taskosCall(method, route, body) {
+  const res = await fetch(TASKOS + route, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(2500),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) { const error = new Error(data.error || `Task OS answered ${res.status}`); error.status = res.status; throw error; }
+  return data;
+}
+function sendTaskos() { if (win && !win.isDestroyed()) win.webContents.send('taskos', taskos); }
+function localStamp(ms) {
+  const d = new Date(ms);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+async function flushOutbox() {
+  while (store.outbox?.length) {
+    const item = store.outbox[0];
+    try { await taskosCall('POST', `/api/tasks/${encodeURIComponent(item.taskId)}/focus`, item.body); }
+    catch (error) { if (error.status !== 400 && error.status !== 404) return; } // keep it for the next poll unless Task OS rejected it for good
+    store = { ...store, outbox: store.outbox.slice(1) };
+    saveStore(store);
+  }
+}
+async function pollTaskos() {
+  if (polling) return;
+  polling = true;
+  try {
+    const data = await taskosCall('GET', '/api/today?client=notch');
+    taskos = { online: true, date: data.date, tasks: data.tasks || [] };
+    sendTaskos();
+    const req = data.now?.request;
+    if (req?.id) {
+      const fresh = Date.now() / 1000 - req.at < 20;
+      if (handledRequest === null) handledRequest = fresh ? req.id - 1 : req.id;
+      if (req.id > handledRequest) {
+        handledRequest = req.id;
+        if (fresh && win && !win.isDestroyed()) {
+          if (!win.isVisible()) { pinNotchToTop(); win.showInactive(); }
+          win.webContents.send('taskos-request', req);
+        }
+      }
+    }
+    await flushOutbox();
+  } catch {
+    if (taskos.online) { taskos = { ...taskos, online: false }; sendTaskos(); }
+  } finally { polling = false; }
+}
 
 function pinNotchToTop(bounds = null) {
   if (!win || win.isDestroyed()) return;
@@ -374,7 +433,7 @@ ipcMain.on('notify', (_e, { title, body }) => {
   try { if (Notification.isSupported()) new Notification({ title, body }).show(); } catch {}
 });
 ipcMain.handle('session-complete', (_e, info = {}) => {
-  const { mode, minutes, taskId, sessionId } = info;
+  const { mode, minutes, taskId, sessionId, startedAt } = info;
   if (!['focus', 'break'].includes(mode) || !Number.isInteger(minutes) || minutes < 0 || minutes > 90) throw new Error('Invalid completed session.');
   if (sessionId !== undefined && (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 128)) throw new Error('Session ID must contain 1 to 128 characters.');
   const candidate = { ...store, stats: { ...store.stats }, tasks: store.tasks.map((task) => ({ ...task })), completedSessionIds: [...store.completedSessionIds] };
@@ -388,6 +447,10 @@ ipcMain.handle('session-complete', (_e, info = {}) => {
       const task = candidate.tasks.find((item) => item.id === taskId && !item.archived);
       if (task) task.done += 1;
     }
+    if (sessionId && typeof taskId === 'string' && taskId.startsWith('tos:') && minutes >= 1) {
+      const start = Number.isFinite(startedAt) ? startedAt : Date.now() - minutes * 60000;
+      candidate.outbox = [...(candidate.outbox || []), { taskId: taskId.slice(4), body: { session_id: sessionId, min: minutes, start: localStamp(start) } }];
+    }
   }
   candidate.lastMode = mode;
   if (sessionId) candidate.completedSessionIds = [...candidate.completedSessionIds, sessionId].slice(-2000);
@@ -396,7 +459,21 @@ ipcMain.handle('session-complete', (_e, info = {}) => {
   if (store.sound) { try { shell.beep(); } catch {} }
   lastTrayMenuSig = '';
   rebuildTrayMenu(pendingTrayState);
+  flushOutbox().then(pollTaskos).catch(() => {});
   return { duplicate: false, tasks: store.tasks, stats: store.stats };
+});
+ipcMain.handle('taskos-get', () => taskos);
+ipcMain.on('taskos-state', (_e, now) => { taskosCall('POST', '/api/now', now).catch(() => {}); });
+ipcMain.handle('taskos-done', async (_e, id) => {
+  if (typeof id !== 'string' || !id) throw new Error('Task OS card id required.');
+  await taskosCall('PATCH', `/api/tasks/${encodeURIComponent(id)}`, { status: 'done' });
+  await pollTaskos();
+  return taskos;
+});
+ipcMain.handle('taskos-create', async (_e, { tx, est } = {}) => {
+  const card = await taskosCall('POST', '/api/tasks', { tx, est });
+  await pollTaskos();
+  return { card, taskos };
 });
 ipcMain.handle('settings-save', (_e, s = {}) => {
   const allowed = new Set(['focusMin', 'breakMin', 'focusSize', 'breakSize', 'presets', 'launchAtLogin', 'trayIcon', 'sound', 'vignette', 'shortcut']);
@@ -456,7 +533,8 @@ ipcMain.handle('tasks-save', (_e, { tasks, armedTaskId = null } = {}) => {
     const size = normalizeSize(task.size, existing?.size || 'medium');
     return { id: task.id, title: task.title.trim(), estimate: task.estimate, done: existing ? existing.done : task.done, archived: task.archived, size };
   });
-  if (armedTaskId !== null && (typeof armedTaskId !== 'string' || !ids.has(armedTaskId) || accepted.find((task) => task.id === armedTaskId)?.archived)) throw new Error('Armed task must identify an active saved task or be null.');
+  const remoteArmed = typeof armedTaskId === 'string' && armedTaskId.startsWith('tos:');
+  if (armedTaskId !== null && !remoteArmed && (typeof armedTaskId !== 'string' || !ids.has(armedTaskId) || accepted.find((task) => task.id === armedTaskId)?.archived)) throw new Error('Armed task must identify an active saved task or be null.');
   const candidate = { ...store, tasks: accepted, armedTaskId };
   saveStore(candidate);
   store = candidate;
@@ -506,6 +584,8 @@ app.whenReady().then(() => {
     } catch (error) { console.error(error); }
   }
   try { registerShortcut(store.shortcut); } catch (error) { console.error(error); }
+  pollTaskos();
+  setInterval(pollTaskos, TASKOS_POLL_MS);
   if (!store.onboarded) {
     store.onboarded = true; saveStore(store);
     win.once('ready-to-show', () => setTimeout(showNotch, 600));

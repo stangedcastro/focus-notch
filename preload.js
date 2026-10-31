@@ -21,6 +21,12 @@ contextBridge.exposeInMainWorld('notch', {
   onSettings: (cb) => ipcRenderer.on('settings', (_e, s) => cb(s)),
   onNavigate: (cb) => ipcRenderer.on('navigate', (_e, screen) => cb(screen)),
   onCaptureRestored: (cb) => ipcRenderer.on('capture-restored', cb),
+  taskosGet: () => ipcRenderer.invoke('taskos-get'),
+  taskosState: (now) => ipcRenderer.send('taskos-state', now),
+  taskosDone: (id) => ipcRenderer.invoke('taskos-done', id),
+  taskosCreate: (card) => ipcRenderer.invoke('taskos-create', card),
+  onTaskos: (cb) => ipcRenderer.on('taskos', (_e, value) => cb(value)),
+  onTaskosRequest: (cb) => ipcRenderer.on('taskos-request', (_e, req) => cb(req)),
 });
 
 contextBridge.exposeInMainWorld('overlay', {

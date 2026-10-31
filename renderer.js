@@ -72,8 +72,22 @@ let durationDragBusy = false;
 let windowDrag = null;
 let lastPointerPosition = { x:0, y:0 };
 
+// Task OS cards live on the server; Notch shows them as `tos:<id>` rows above its own Inbox.
+const TOS = 'tos:';
+let remote = { online: false, tasks: [] };
+let extraRemote = [];
+const isRemote = (id) => typeof id === 'string' && id.startsWith(TOS);
+const remoteMinutes = (task) => clamp(Math.round(task.est || 30), 5, 60);
+function toNotch(card) {
+  return { id: TOS + card.id, title: card.tx, estimate: 1, done: 0, archived: false, size: 'medium', remote: true, est: card.est || 0, focusMin: card.focus_min || 0 };
+}
+function remoteTasks() {
+  const today = (remote.tasks || []).map(toNotch);
+  return [...today, ...extraRemote.filter((task) => !today.some((item) => item.id === task.id))];
+}
 function activeTasks() { return tasks.filter((task) => !task.archived); }
-function selectedTask() { return tasks.find((task) => task.id === armedTaskId && !task.archived) || null; }
+function listTasks() { return [...remoteTasks(), ...activeTasks()]; }
+function selectedTask() { return listTasks().find((task) => task.id === armedTaskId) || null; }
 function durationSeconds(mode = state.mode) { return settings[mode === 'focus' ? 'focusMin' : 'breakMin'] * MINUTE; }
 function currentRemaining() { return state.running ? Math.max(0, Math.ceil((state.deadline - Date.now()) / 1000)) : state.remaining; }
 function exactRemaining() { return state.running ? Math.max(0, (state.deadline - Date.now()) / 1000) : state.remaining; }
@@ -220,7 +234,7 @@ async function finishTimer(natural = false) {
   finishingKey = key;
   const elapsedMinutes = natural ? state.sessionDurationMinutes : Math.floor(Math.max(0, (state.sessionDurationMinutes * MINUTE - state.remaining) / MINUTE));
   try {
-    const result = await window.notch.complete({ mode: state.mode, minutes: elapsedMinutes, taskId: state.sessionTaskId || undefined, sessionId: key });
+    const result = await window.notch.complete({ mode: state.mode, minutes: elapsedMinutes, taskId: state.sessionTaskId || undefined, sessionId: key, startedAt: state.startedAt || undefined });
     if (result?.tasks) mergeTasks(result.tasks);
     if (result?.stats) stats = { ...stats, ...result.stats };
     if (!result?.duplicate && !completionEffectsSent) {
@@ -246,7 +260,7 @@ async function retryCompletion() {
   const key = state.sessionId || finishingKey || crypto.randomUUID();
   try {
     const elapsedMinutes = Math.floor(Math.max(0, (state.sessionDurationMinutes * MINUTE - state.remaining) / MINUTE));
-    const result = await window.notch.complete({ mode: state.completion, minutes: elapsedMinutes, taskId: state.sessionTaskId || undefined, sessionId: key });
+    const result = await window.notch.complete({ mode: state.completion, minutes: elapsedMinutes, taskId: state.sessionTaskId || undefined, sessionId: key, startedAt: state.startedAt || undefined });
     if (result?.tasks) mergeTasks(result.tasks);
     if (result?.stats) stats = { ...stats, ...result.stats };
     if (!result?.duplicate && !completionEffectsSent) {
@@ -380,16 +394,16 @@ async function chooseTask(id) {
 }
 
 async function playTask(id) {
-  if (state.running || state.completionBusy || taskWriteBusy || (state.completion && !state.completionSaved)) return;
-  const task = tasks.find((item) => item.id === id && !item.archived);
-  if (!task) return;
+  if (state.running || state.completionBusy || taskWriteBusy || (state.completion && !state.completionSaved)) return false;
+  const task = listTasks().find((item) => item.id === id);
+  if (!task) return false;
   taskWriteBusy = true;
   renderTaskList();
   try {
     const result = await persistTasks(tasks, id);
     if (result?.tasks) mergeTasks(result.tasks);
     armedTaskId = result?.armedTaskId ?? id;
-    const patch = applySize(task.size || 'medium', 'focus');
+    const patch = task.remote ? { focusMin: remoteMinutes(task) } : applySize(task.size || 'medium', 'focus');
     Object.assign(pendingSettings, patch);
     const saved = await enqueueSetting(patch, patch);
     if (!saved) throw new Error('Could not set focus length');
@@ -400,9 +414,59 @@ async function playTask(id) {
     rearmAfterEdit();
     showNotice('');
     setScreen('timer');
+    return true;
   } catch (error) {
     showNotice(error?.message || 'Could not arm task', true);
+    return false;
   } finally { taskWriteBusy = false; render(); }
+}
+
+async function markRemoteDone(id) {
+  if (taskWriteBusy || !isRemote(id)) return;
+  taskWriteBusy = true;
+  render();
+  try {
+    remote = await window.notch.taskosDone(id.slice(TOS.length));
+    extraRemote = extraRemote.filter((task) => task.id !== id);
+    if (armedTaskId === id) { armedTaskId = null; await persistTasks(tasks, null).catch(() => {}); }
+    showNotice('');
+  } catch (error) {
+    showNotice(error?.message?.includes('fetch') ? 'Task OS is offline · try again' : error?.message || 'Could not mark done', true);
+  } finally { taskWriteBusy = false; render(); }
+}
+
+function remoteRow(task) {
+  const item = document.createElement('div');
+  item.className = 'task-item is-remote';
+  item.classList.toggle('is-armed', task.id === armedTaskId);
+  item.dataset.taskId = task.id;
+  const row = document.createElement('div');
+  row.className = 'row task-row';
+  const main = document.createElement('button');
+  main.type = 'button';
+  main.className = 'task-main';
+  main.disabled = state.running || taskWriteBusy;
+  main.setAttribute('aria-label', `${task.title}, ${remoteMinutes(task)}m`);
+  const check = document.createElement('span'); check.className = 'task-check';
+  const title = document.createElement('span'); title.className = 'row-title'; title.textContent = task.title; title.title = task.title;
+  main.append(check, title);
+  main.addEventListener('click', () => playTask(task.id));
+  const meta = document.createElement('small');
+  meta.className = 'row-meta';
+  meta.textContent = task.focusMin ? `${task.focusMin}/${task.est}m` : `${task.est || remoteMinutes(task)}m`;
+  meta.title = task.focusMin ? `${task.focusMin} min focused of ${task.est} planned` : 'Planned';
+  const tools = document.createElement('div');
+  tools.className = 'task-tools';
+  const done = iconButton('done', ICON.done, 'Mark done in Task OS');
+  const play = iconButton('play', ICON.play, 'Play');
+  done.disabled = taskWriteBusy || (state.running && state.sessionTaskId === task.id);
+  play.disabled = state.running || taskWriteBusy;
+  done.addEventListener('click', (event) => { event.stopPropagation(); markRemoteDone(task.id); });
+  play.addEventListener('click', (event) => { event.stopPropagation(); playTask(task.id); });
+  tools.append(done, play);
+  row.append(main, meta, tools);
+  item.append(row);
+  return item;
 }
 
 function iconButton(action, svg, label, extraClass = '') {
@@ -560,8 +624,16 @@ function renderComposeRow(list) {
 function renderTaskList() {
   const list = $('#taskList');
   const active = activeTasks();
+  const today = remoteTasks();
   list.replaceChildren();
   renderComposeRow(list);
+  today.forEach((task) => list.append(remoteRow(task)));
+  if (today.length && active.length) {
+    const sep = document.createElement('div');
+    sep.className = 'task-sep';
+    sep.textContent = 'Inbox';
+    list.append(sep);
+  }
   active.forEach((task, index) => {
     const size = normalizeSize(task.size, 'medium');
     const minutes = settings.presets?.focus?.[size] ?? DEFAULT_PRESETS.focus[size];
@@ -654,11 +726,15 @@ function renderTaskList() {
 
     list.append(item);
   });
-  const empty = active.length === 0 && !state.creating;
+  const empty = active.length === 0 && today.length === 0 && !state.creating;
   $('#emptyTasks').hidden = !empty;
   $('#emptyAdd').hidden = !empty;
-  $('#taskFooter').hidden = active.length === 0;
-  $('#taskFooter').textContent = `${active.length} active ${active.length === 1 ? 'task' : 'tasks'}`;
+  $('#taskFooter').hidden = empty;
+  const parts = [];
+  if (today.length || remote.online) parts.push(`${today.length} today`);
+  if (active.length) parts.push(`${active.length} inbox`);
+  if (!remote.online && today.length) parts.push('Task OS offline');
+  $('#taskFooter').textContent = parts.join(' · ');
   $('#taskAdd').hidden = false;
   $('#taskAdd').disabled = state.creating || state.running || taskWriteBusy;
 }
@@ -802,18 +878,20 @@ function renderTimer() {
   primary.style.background = state.completion ? 'var(--done)' : 'var(--accent)';
   primary.onclick = complete ? state.completionSaved ? continueFromCompletion : retryCompletion : toggleTimer;
   const secondary = $('#resetButton');
+  const doneable = complete && state.completion === 'focus' && state.completionSaved && isRemote(state.sessionTaskId) && remoteTasks().some((task) => task.id === state.sessionTaskId);
   secondary.hidden = false;
-  secondary.disabled = state.completionBusy;
-  secondary.title = state.running ? 'Finish early' : complete ? 'Reset' : 'Reset timer';
+  secondary.disabled = state.completionBusy || (doneable && taskWriteBusy);
+  secondary.title = state.running ? 'Finish early' : doneable ? 'Mark card done' : complete ? 'Reset' : 'Reset timer';
   secondary.setAttribute('aria-label', secondary.title);
-  secondary.innerHTML = state.running ? ICON.done : ICON.reset;
-  secondary.onclick = state.running ? () => finishTimer(false) : resetTimer;
+  secondary.innerHTML = state.running || doneable ? ICON.done : ICON.reset;
+  secondary.onclick = state.running ? () => finishTimer(false) : doneable ? () => markRemoteDone(state.sessionTaskId) : resetTimer;
   timerNote.classList.toggle('task-running-note', false);
   const paused = !state.running && state.remaining !== durationSeconds();
   const showAdjustHint = !complete && !state.running && !paused && !state.durationEditing && !durationDragBusy && !durationDrag && !state.completionBusy;
   if (complete) {
-    const task = tasks.find((item) => item.id === state.sessionTaskId);
-    timerNote.textContent = state.completion === 'focus' && task ? `${taskSummary(task)} sessions completed` : state.completion === 'focus' ? 'Focus complete' : 'Break complete';
+    const task = listTasks().find((item) => item.id === state.sessionTaskId);
+    timerNote.textContent = state.completion === 'focus' && task?.remote ? 'Logged on the Task OS card · ✓ marks it done'
+      : state.completion === 'focus' && task ? `${taskSummary(task)} sessions completed` : state.completion === 'focus' ? 'Focus complete' : 'Break complete';
   } else if (state.running) {
     timerNote.textContent = 'FINISH EARLY';
   } else {
@@ -865,7 +943,7 @@ function render() {
     element.setAttribute('aria-hidden', String(inactive));
     element.inert = inactive;
   });
-  $('#viewTasks').classList.toggle('empty', activeTasks().length === 0 && !state.creating);
+  $('#viewTasks').classList.toggle('empty', listTasks().length === 0 && !state.creating);
   $('#shortcutField').textContent = formatShortcut(state.shortcutCapture ? state.shortcutCandidate || state.shortcutPrevious : settings.shortcut);
   $('#shortcutField').setAttribute('aria-label', `Shortcut chord ${$('#shortcutField').textContent}`);
   renderTaskList();
@@ -876,12 +954,53 @@ function render() {
     island.dataset.vignette = String(vignetteOn);
     window.notch.setVignette(vignetteOn);
   }
+  publishNow();
   const trayKey = `${state.mode}:${state.running}:${Math.ceil(currentRemaining())}`;
   if (trayKey !== render.lastTrayKey) {
     render.lastTrayKey = trayKey;
     window.notch.setTrayState({ mode: state.mode, remaining: currentRemaining(), running: state.running });
   }
 }
+
+// Tell Task OS what is running, only when it changes.
+function publishNow() {
+  const nowState = state.running ? 'running' : state.sessionId && !state.completion ? 'paused' : 'idle';
+  const taskId = nowState === 'idle' ? null : state.sessionTaskId;
+  const key = `${nowState}|${taskId}|${state.mode}|${state.deadline}`;
+  if (key === publishNow.last) return;
+  publishNow.last = key;
+  window.notch.taskosState({
+    state: nowState,
+    task_id: isRemote(taskId) ? taskId.slice(TOS.length) : null,
+    mode: state.mode,
+    ends_at: state.running ? state.deadline : null,
+    remaining: Math.round(exactRemaining()),
+    duration: state.sessionDurationMinutes * MINUTE,
+  });
+}
+
+window.notch.onTaskos((value) => {
+  if (value.online && !remote.online) publishNow.last = null;
+  const changed = JSON.stringify(value.tasks) !== JSON.stringify(remote.tasks) || value.online !== remote.online;
+  remote = value;
+  if (changed && !state.creating && !state.editingTaskId) render();
+});
+
+window.notch.onTaskosRequest(async (req) => {
+  const id = req.task_id ? TOS + req.task_id : null;
+  if (req.cmd === 'start' && id) {
+    if (state.running && state.sessionTaskId === id) return;
+    if (state.running || state.completionBusy || (state.completion && !state.completionSaved)) {
+      setScreen('timer');
+      showNotice('Finish the current session first', true);
+      return;
+    }
+    if (req.card && !remoteTasks().some((task) => task.id === id)) extraRemote = [...extraRemote, toNotch(req.card)];
+    if (await playTask(id)) startTimer();
+  } else if (req.cmd === 'pause' && state.running) pauseTimer();
+  else if (req.cmd === 'resume' && !state.running && state.sessionId && !state.completion) startTimer();
+  else if (req.cmd === 'finish' && state.running) finishTimer(false);
+});
 
 function updateMousePassthrough(event) {
   if (Number.isFinite(event?.clientX) && Number.isFinite(event?.clientY)) {
@@ -939,7 +1058,18 @@ async function submitTask() {
   taskWriteBusy = true;
   try {
     const shouldArm = !state.running && (!state.completion || state.completionSaved);
-    const result = await persistTasks([...tasks, task], shouldArm ? task.id : armedTaskId);
+    let nextTasks = [...tasks, task];
+    let newId = task.id;
+    if (remote.online) {
+      // Online, a new task is a Task OS card for today; offline it waits in the Inbox.
+      try {
+        const created = await window.notch.taskosCreate({ tx: title, est: settings.presets.focus[size] });
+        remote = created.taskos;
+        nextTasks = tasks;
+        newId = TOS + created.card.id;
+      } catch {}
+    }
+    const result = await persistTasks(nextTasks, shouldArm ? newId : armedTaskId);
     if (result?.tasks) mergeTasks(result.tasks);
     if (result && 'armedTaskId' in result) armedTaskId = result.armedTaskId;
     state.creating = false;
@@ -1289,6 +1419,7 @@ setInterval(() => {
       : [];
     armedTaskId = saved.armedTaskId || null;
     stats = { ...stats, ...(saved.stats || {}) };
+    remote = await window.notch.taskosGet();
   } catch (error) { showNotice(error?.message || 'Could not load settings', true); }
   state.remaining = durationSeconds();
   render();
