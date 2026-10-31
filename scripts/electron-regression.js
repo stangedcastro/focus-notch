@@ -59,6 +59,8 @@ ipcMain.handle('session-complete', (_event, data) => {
   }
   return { duplicate: false, tasks: store.tasks.map((task) => ({ ...task })), stats: { ...store.stats } };
 });
+ipcMain.handle('taskos-get', () => ({ online: false, tasks: [] }));
+ipcMain.on('taskos-state', () => {});
 ipcMain.handle('shortcut-capture', (_event, capturing) => { effects.capture = capturing; return { capturing, shortcut: store.shortcut }; });
 for (const channel of ['set-ignore-mouse', 'set-tray-state', 'overlay-vignette', 'overlay-celebrate', 'notify', 'drag-start', 'drag-move', 'drag-end', 'overlay-focus-init', 'quit-app']) {
   ipcMain.on(channel, (_event, payload) => {
