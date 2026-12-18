@@ -27,6 +27,7 @@ function findBuiltApp() {
 }
 
 function killRunning() {
+  spawnSync('launchctl', ['bootout', `gui/${process.getuid()}/${agentLabel}`], { stdio: 'ignore' });
   spawnSync('pkill', ['-f', `${root}/node_modules/electron`], { stdio: 'ignore' });
   spawnSync('pkill', ['-f', 'Focus Notch.app/Contents/MacOS'], { stdio: 'ignore' });
 }
@@ -39,7 +40,7 @@ tell application "System Events"
     try
       set itemPath to path of itemRef as text
       set itemName to name of itemRef as text
-      if itemName is "Electron" or itemPath contains "/node_modules/electron/" then set end of victims to itemRef
+      if itemName is "Electron" or itemName is "Focus Notch" or itemPath contains "/node_modules/electron/" then set end of victims to itemRef
     end try
   end repeat
   repeat with itemRef in victims
@@ -70,11 +71,14 @@ function writeLaunchAgent(binaryPath) {
   <key>ProgramArguments</key>
   <array>
     <string>${binaryPath}</string>
+    <string>--hidden</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
-  <false/>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
   <key>ProcessType</key>
   <string>Interactive</string>
 </dict>

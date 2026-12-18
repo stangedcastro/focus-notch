@@ -170,6 +170,8 @@ function toggleNotch() {
 function quitApp() {
   try { if (registeredShortcut) globalShortcut.unregister(registeredShortcut); } catch {}
   if (overlay && !overlay.isDestroyed()) overlay.destroy();
+  // The LaunchAgent keeps the app alive; unload it so a deliberate Quit lasts until next login.
+  if (app.isPackaged) require('child_process').spawnSync('launchctl', ['bootout', `gui/${process.getuid()}/com.focusnotch.app`], { stdio: 'ignore' });
   app.exit(0);
 }
 
@@ -315,12 +317,9 @@ function setLaunchAtLogin(enabled) {
     if (enabled) throw new Error('Install Focus Notch.app first (npm run install:mac), then enable Launch at login.');
     return false;
   }
-  app.setLoginItemSettings({ openAtLogin: !!enabled, openAsHidden: true });
-  const actual = app.getLoginItemSettings()?.openAtLogin;
-  if (typeof actual !== 'boolean' || actual !== !!enabled) {
-    throw new Error(`Launch at login was not accepted by the OS (requested ${enabled}, received ${String(actual)}).`);
-  }
-  return actual;
+  // Login is owned by the LaunchAgent (com.focusnotch.app). A login item too starts a second copy.
+  app.setLoginItemSettings({ openAtLogin: false });
+  return !!enabled;
 }
 
 function validateShortcut(value) {
@@ -598,7 +597,7 @@ app.whenReady().then(() => {
   if (!store.onboarded) {
     store.onboarded = true; saveStore(store);
     win.once('ready-to-show', () => setTimeout(showNotch, 600));
-  } else if (app.isPackaged && app.getLoginItemSettings()?.wasOpenedAsHidden) {
+  } else if (app.isPackaged && process.argv.includes('--hidden')) {
     win.hide();
   }
   const fitWindows = () => { dragGrab = null; fitOverlay(); pinNotchToTop(); };
